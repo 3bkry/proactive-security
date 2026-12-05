@@ -128,6 +128,7 @@ export async function runSetup() {
             message: 'Select AI Provider:',
             choices: [
                 { name: 'Google Gemini', value: 'gemini' },
+                { name: 'Anthropic Claude', value: 'anthropic' },
                 { name: 'OpenAI', value: 'openai' },
                 { name: 'Zhipu AI (GLM-4)', value: 'zhipu' },
                 { name: 'Offline (Local Shield Only - No AI)', value: 'none' }
@@ -150,6 +151,13 @@ export async function runSetup() {
         },
         {
             type: 'input',
+            name: 'anthropicKey',
+            message: 'Enter your Anthropic API Key:',
+            when: (answers: any) => answers.aiProvider === 'anthropic',
+            default: config.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY || '',
+        },
+        {
+            type: 'input',
             name: 'zhipuKey',
             message: 'Enter your Zhipu GLM API Key:',
             when: (answers: any) => answers.aiProvider === 'zhipu',
@@ -158,10 +166,11 @@ export async function runSetup() {
         {
             type: 'input',
             name: 'modelName',
-            message: 'Enter Model Name (e.g., gemini-1.5-flash, gpt-4o, glm-4-plus, glm4.7):',
+            message: 'Enter Model Name (e.g., gemini-1.5-flash, claude-opus-5-5, gpt-4o, glm-4-plus):',
             when: (answers: any) => answers.aiProvider !== 'none',
             default: (answers: any) => {
                 if (answers.aiProvider === 'gemini') return config.GEMINI_MODEL || 'gemini-1.5-flash';
+                if (answers.aiProvider === 'anthropic') return config.ANTHROPIC_MODEL || 'claude-opus-5-5';
                 if (answers.aiProvider === 'openai') return config.OPENAI_MODEL || 'gpt-4o';
                 if (answers.aiProvider === 'zhipu') return config.ZHIPU_MODEL || 'glm-4-plus';
                 return '';
@@ -277,6 +286,7 @@ export async function runSetup() {
         if (answers.aiProvider !== 'gemini') delete config.GEMINI_API_KEY;
         if (answers.aiProvider !== 'openai') delete config.OPENAI_API_KEY;
         if (answers.aiProvider !== 'zhipu') delete config.ZHIPU_API_KEY;
+        if (answers.aiProvider !== 'anthropic') delete config.ANTHROPIC_API_KEY;
     }
 
     if (answers.geminiKey) {
@@ -291,11 +301,17 @@ export async function runSetup() {
         config.ZHIPU_API_KEY = answers.zhipuKey;
     }
 
+    if (answers.anthropicKey) {
+        config.ANTHROPIC_API_KEY = answers.anthropicKey;
+    }
+
     if (answers.modelName) {
         if (config.AI_PROVIDER === 'openai') {
             config.OPENAI_MODEL = answers.modelName;
         } else if (config.AI_PROVIDER === 'zhipu') {
             config.ZHIPU_MODEL = answers.modelName;
+        } else if (config.AI_PROVIDER === 'anthropic') {
+            config.ANTHROPIC_MODEL = answers.modelName;
         } else {
             config.GEMINI_MODEL = answers.modelName;
         }

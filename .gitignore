@@ -1,8 +1,24 @@
+# dependencies
 node_modules/
-.env*
-*.log
+.venv/
+__pycache__/
+*.pyc
+
+# build output
+dist/
 .next/
-apps/web/.next/
-apps/agent/dist/
-packages/cli/dist/
-packages/core/dist/
+*.tsbuildinfo
+
+# local state, secrets and logs
+.env*
+!.env.example
+*.log
+.npm_checksum
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# dashboard: separate repo, not part of this one yet
+apps/web/

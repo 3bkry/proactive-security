@@ -198,6 +198,7 @@ if (cloudUrl && agentKey) {
                         geminiKey: data.aiConfig.geminiKey,
                         openaiKey: data.aiConfig.openaiKey,
                         zhipuKey: data.aiConfig.zhipuKey,
+                        anthropicKey: data.aiConfig.anthropicKey,
                         model: data.aiConfig.model
                     });
                 }

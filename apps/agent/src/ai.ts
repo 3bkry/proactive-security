@@ -1,14 +1,44 @@
 
 import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
 import { log, CONFIG_FILE } from "@sentinel/core";
 import fs from "fs";
+
+/** Default Claude model; override with ANTHROPIC_MODEL in the config. */
+export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+
+/** Models that accept server-side refusal fallbacks (fallbacks: "default"). */
+const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"]);
+
+/** USD per million tokens, for the cost counter in /stats. */
+const CLAUDE_PRICES: Record<string, { input: number, output: number }> = {
+    "claude-opus-5-5": { input: 4, output: 20 },
+    "claude-sonnet-5-5": { input: 2, output: 10 },
+    "claude-haiku-5-5": { input: 0.10, output: 0.50 },
+};
+
+const SRE_SYSTEM = "You are a senior SRE and AI Security expert. Provide high-level technical summaries of incidents.";
+
+/** Parse a model's JSON reply, tolerating ```json fences and text around the object. */
+export function parseJsonReply(text: string): any {
+    const clean = text.replace(/```json/gi, "").replace(/```/g, "").trim();
+    try {
+        return JSON.parse(clean);
+    } catch {
+        const start = clean.indexOf("{");
+        const end = clean.lastIndexOf("}");
+        if (start >= 0 && end > start) return JSON.parse(clean.slice(start, end + 1));
+        throw new Error("Model reply was not JSON");
+    }
+}
 
 export class AIManager {
     private geminiClient: GoogleGenAI | null = null;
     private openaiClient: OpenAI | null = null;
+    private anthropicClient: Anthropic | null = null;
 
-    public provider: "gemini" | "openai" | "zhipu" | "none" = "gemini";
+    public provider: "gemini" | "openai" | "zhipu" | "anthropic" | "none" = "gemini";
     public model: string = "gemini-3-flash-preview"; // Reverted to experimental model
 
     public initialized: boolean = false;
@@ -73,7 +103,13 @@ Respond ONLY with this JSON structure:
                     });
                 }
 
-                if (this.provider === "openai") {
+                if (config.ANTHROPIC_API_KEY) {
+                    this.anthropicClient = new Anthropic({ apiKey: config.ANTHROPIC_API_KEY });
+                }
+
+                if (this.provider === "anthropic") {
+                    this.model = config.ANTHROPIC_MODEL || DEFAULT_CLAUDE_MODEL;
+                } else if (this.provider === "openai") {
                     this.model = config.OPENAI_MODEL || "gpt-4o";
                 } else if (this.provider === "zhipu") {
                     this.model = config.ZHIPU_MODEL || "glm-4-plus";
@@ -85,7 +121,7 @@ Respond ONLY with this JSON structure:
                 if (this.provider === "none") {
                     this.initialized = false;
                 } else {
-                    this.initialized = !!(this.geminiClient || this.openaiClient);
+                    this.initialized = this.hasClient();
                 }
             } catch (e) { }
         }
@@ -94,7 +130,7 @@ Respond ONLY with this JSON structure:
     /**
      * Update AI configuration dynamically (usually from Cloud Pulse)
      */
-    public updateConfig(config: { provider?: string, geminiKey?: string, openaiKey?: string, zhipuKey?: string, model?: string }) {
+    public updateConfig(config: { provider?: string, geminiKey?: string, openaiKey?: string, zhipuKey?: string, anthropicKey?: string, model?: string }) {
         if (config.provider) this.provider = config.provider as any;
         if (config.geminiKey) {
             this.geminiClient = new GoogleGenAI({ apiKey: config.geminiKey });
@@ -108,14 +144,60 @@ Respond ONLY with this JSON structure:
                 baseURL: "https://open.bigmodel.cn/api/paas/v4/"
             });
         }
+        if (config.anthropicKey) {
+            this.anthropicClient = new Anthropic({ apiKey: config.anthropicKey });
+        }
         if (config.model) this.model = config.model;
-        this.initialized = !!(this.geminiClient || this.openaiClient);
+        else if (this.provider === "anthropic" && !this.model.startsWith("claude-")) this.model = DEFAULT_CLAUDE_MODEL;
+        this.initialized = this.provider !== "none" && this.hasClient();
+    }
+
+    /** True when the client for the selected provider exists. */
+    private hasClient(): boolean {
+        switch (this.provider) {
+            case "anthropic": return !!this.anthropicClient;
+            case "openai":
+            case "zhipu": return !!this.openaiClient;
+            case "gemini": return !!this.geminiClient;
+            default: return false;
+        }
+    }
+
+    /**
+     * One Claude request. Returns the text and token counts.
+     * Thinking is adaptive on current Claude models; `effort` sets how hard it works.
+     * Security logs can trip Claude's cyber classifier, so models that support it
+     * get server-side fallbacks: a declined request is re-run on a fallback model.
+     */
+    private async askClaude(prompt: string, opts: { system?: string, effort?: "low" | "medium" | "high", maxTokens?: number } = {}) {
+        if (!this.anthropicClient) throw new Error("Anthropic API key is not configured");
+        const withFallback = FALLBACK_MODELS.has(this.model);
+        const response = await this.anthropicClient.beta.messages.create({
+            model: this.model,
+            max_tokens: opts.maxTokens ?? 16000,
+            ...(opts.system ? { system: opts.system } : {}),
+            output_config: { effort: opts.effort ?? "low" },
+            ...(withFallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
+            messages: [{ role: "user", content: prompt }],
+        });
+        if (response.stop_reason === "refusal") {
+            throw new Error(`Claude declined the request (${response.stop_details?.category ?? "no category"})`);
+        }
+        const text = response.content.map(b => (b.type === "text" ? b.text : "")).join("").trim();
+        const inputTokens = response.usage.input_tokens;
+        const outputTokens = response.usage.output_tokens;
+        const price = CLAUDE_PRICES[this.model] ?? CLAUDE_PRICES[DEFAULT_CLAUDE_MODEL];
+        const cost = inputTokens / 1_000_000 * price.input + outputTokens / 1_000_000 * price.output;
+        return { text, inputTokens, outputTokens, cost };
     }
 
     async testConnection(): Promise<boolean> {
         if (!this.initialized) return false;
         try {
-            if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
+            if (this.provider === "anthropic") {
+                const { text } = await this.askClaude("Reply with the single word: pong", { maxTokens: 2000 });
+                return text.length > 0;
+            } else if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
                 const response = await this.openaiClient.chat.completions.create({
                     model: this.model,
                     messages: [{ role: "user", content: "ping" }],
@@ -213,7 +295,12 @@ Respond ONLY with this JSON structure:
             let tokens = 0;
             let cost = 0;
 
-            if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
+            if (this.provider === "anthropic") {
+                const r = await this.askClaude(prompt, { effort: "low" });
+                result = parseJsonReply(r.text);
+                tokens = r.inputTokens + r.outputTokens;
+                cost = r.cost;
+            } else if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
                 const response = await this.openaiClient.chat.completions.create({
                     model: this.model,
                     messages: [{ role: "user", content: prompt }],
@@ -299,12 +386,15 @@ Respond ONLY with this JSON structure:
     }
 
     async summarizeIncidents(incidents: any[]): Promise<string> {
-        if (!this.initialized || !this.geminiClient) return "AI not initialized.";
+        if (!this.initialized) return "AI not initialized.";
         if (this.rateLimitCooldown > Date.now()) return "AI analysis paused due to rate limit cooldown.";
         const prompt = `Analyze these infrastructure and AI security incidents and provide a concise executive summary for an SRE dashboard: ${JSON.stringify(incidents)}`;
 
         try {
-            if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
+            if (this.provider === "anthropic") {
+                const r = await this.askClaude(prompt, { system: SRE_SYSTEM, effort: "medium" });
+                return r.text || "No summary generated.";
+            } else if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
                 const response = await this.openaiClient.chat.completions.create({
                     model: this.model,
                     messages: [{ role: "user", content: prompt }]
@@ -335,12 +425,15 @@ Respond ONLY with this JSON structure:
     }
 
     async getRiskInsight(logEntry: any): Promise<string> {
-        if (!this.initialized || !this.geminiClient) return "AI not initialized.";
+        if (!this.initialized) return "AI not initialized.";
         if (this.rateLimitCooldown > Date.now()) return "AI paused (Rate Limit).";
         const prompt = `Assess the risk of this AI interaction log. Risk Score is ${logEntry.riskScore}. Model is ${logEntry.model}. Provide a one-sentence recommendation.`;
 
         try {
-            if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
+            if (this.provider === "anthropic") {
+                const r = await this.askClaude(prompt, { system: SRE_SYSTEM, effort: "medium" });
+                return r.text || "No insight generated.";
+            } else if ((this.provider === "openai" || this.provider === "zhipu") && this.openaiClient) {
                 const response = await this.openaiClient.chat.completions.create({
                     model: this.model,
                     messages: [{ role: "user", content: prompt }]
@@ -416,7 +509,10 @@ Respond ONLY with this JSON structure:
 
         try {
             let enrichedResult: any;
-            if (this.provider === "gemini" && this.geminiClient) {
+            if (this.provider === "anthropic") {
+                const r = await this.askClaude(prompt, { effort: "medium" });
+                enrichedResult = parseJsonReply(r.text);
+            } else if (this.provider === "gemini" && this.geminiClient) {
                 const response = await this.geminiClient.models.generateContent({
                     model: this.model,
                     contents: prompt,

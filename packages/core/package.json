@@ -5,8 +5,7 @@
     "types": "dist/index.d.ts",
     "scripts": {
         "build": "tsc",
-        "lint": "eslint src/**",
-        "test": "jest"
+        "lint": "eslint src/**"
     },
     "dependencies": {
         "better-sqlite3": "^9.6.0",

@@ -36,7 +36,9 @@ export interface SentinelConfig {
     OPENAI_API_KEY?: string;
     GEMINI_API_KEY?: string;
     ZHIPU_API_KEY?: string;
-    AI_PROVIDER?: "openai" | "gemini" | "zhipu";
+    ANTHROPIC_API_KEY?: string;
+    ANTHROPIC_MODEL?: string;
+    AI_PROVIDER?: "openai" | "gemini" | "zhipu" | "anthropic" | "none";
     AI_MODEL?: string;
     WHITELIST_IPS?: string[];
     // How many existing lines to scan on startup (default: 0 or 500)

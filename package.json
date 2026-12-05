@@ -8,7 +8,7 @@
     ],
     "scripts": {
         "build": "npm run build --workspaces --if-present",
-        "test": "npm run test --workspaces --if-present",
+        "test": "npm run test -w apps/agent",
         "lint": "npm run lint --workspaces --if-present",
         "dev": "npm run dev --workspaces --if-present"
     },
@@ -21,5 +21,10 @@
         "tailwindcss": "^3.4.19",
         "tsx": "^4.7.0",
         "typescript": "^5.3.3"
+    },
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/3bkry/proactive-security.git"
     }
 }

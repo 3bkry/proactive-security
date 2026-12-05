@@ -1,111 +1,131 @@
+# SentinelAI: Proactive Security Agent
 
-# 🛡️ SentinelAI - Proactive Security Agent
+**SentinelAI is an open-source, self-hosted security agent for Linux servers.** It reads your server logs as they're written, spots attacks with a fast rule engine, can ask an AI model for a second opinion, and blocks attacking IPs with `iptables`. It alerts you on Telegram, where one tap bans or unbans.
 
-<div align="center">
+[![CI](https://github.com/3bkry/proactive-security/actions/workflows/ci.yml/badge.svg)](https://github.com/3bkry/proactive-security/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-![SentinelAI](https://via.placeholder.com/800x400?text=SentinelAI+Active+Defense)
+## Why
 
-**Automated Threat Detection & Response System powered by Gemini 3.0**
+Small teams run production servers without a security team. Plenty of tools collect logs, but someone still has to read them. SentinelAI reads the logs, decides, and acts, and it keeps a human in the loop on Telegram.
 
-[![GitHub](https://img.shields.io/badge/GitHub-Repo-blue?logo=github)](https://github.com/3bkry/proactive-security)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Status](https://img.shields.io/badge/status-Active-success)](https://github.com/3bkry/proactive-security)
+- **Works offline.** The rule engine needs no API key and no cloud account. AI analysis is optional.
+- **Doesn't block on a guess.** Each finding adds to a threat score per IP, and only rules marked `instant` (for example Log4Shell) block on a single hit.
+- **Keeps your logs on your server.** Without an AI provider, nothing leaves the server. With one, only suspicious, truncated log lines are sent for analysis.
 
-</div>
+## Features
 
-## 🚀 One-Line Installation
+- **Log sources:** `syslog`, `auth.log`, nginx, Apache and PM2. You can add any file with `sentinelctl watch <file>`.
+- **Rule engine mapped to the OWASP Top 10:2025:**
+  - SQL, NoSQL and OS command injection, XSS, SSTI and SSRF
+  - path traversal and probes for secret files (`.env`, `.git`)
+  - Log4Shell and Spring4Shell
+  - JWT and GraphQL abuse, XXE, webshells, cryptominers
+  - WordPress brute force and XML-RPC abuse
+  - scanner fingerprints
+- **Rate limiting and scan detection:** catches endpoint scanning and request floods. It understands Cloudflare, so it bans the real client IP and not Cloudflare's.
+- **Active defense:** bans with `iptables`, with temporary blocks that expire, an IP whitelist and a full unban path.
+- **Optional AI analysis:** Google Gemini, **Anthropic Claude**, OpenAI or Zhipu GLM. The AI sorts out the ambiguous lines, adds forensic detail to confirmed hits, and writes incident summaries. Repeated log patterns are cached so they aren't billed twice.
+- **Telegram bot:**
+  - live alerts with 🚫 Ban and 🔓 Unban buttons
+  - `/status`, `/stats` (AI usage and cost) and `/banned` (paginated)
+- **`sentinelctl` CLI:** setup wizard, start and stop, manual bans, watching extra files.
 
-Install SentinelAI on any Linux server instantly:
+## Install
+
+The installer must run as root, because the agent manages `iptables`. Read it before you run it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/3bkry/proactive-security/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/3bkry/proactive-security/main/install.sh -o install.sh
+less install.sh
+sudo bash install.sh
 ```
 
----
-
-## ⚡ Key Features
-
-- **🧠 Gemini 3.0 Powered Analysis**: Uses Google's latest AI model to analyze logs in real-time with SRE-level precision.
-- **🛡️ Active Defense**: Automatically bans malicious IPs using `iptables` when high-risk threats (SSH brute force, SQLi, etc.) are detected.
-- **📱 Telegram Integration**: Get instant alerts and control your server from anywhere. Includes **One-Click Unban** buttons.
-- **🔍 Deep Log Inspection**: Monitors `syslog`, `auth.log`, `nginx`, `PM2`, and more.
-- **📊 Real-Time Dashboard**: Visualize threats, system status, and AI insights.
-
-## 🛠️ Usage
-
-### Quick Start
-After installation, run the setup wizard to configure your API keys and Telegram bot:
+Then run the setup wizard to pick an AI provider (or none), and to add your Telegram bot token and the files to watch:
 
 ```bash
 sentinelctl setup
+sentinelctl start
 ```
 
-### Commands
+Requirements: Linux with `iptables`, and Node.js 18 or newer.
 
-| Command | Description |
-|---------|-------------|
-| `sentinelctl start` | Launch the Agent and Dashboard |
-| `sentinelctl stop`  | Stop all SentinelAI services |
-| `sentinelctl ban <ip>` | Manually ban an IP address (globally) |
-| `sentinelctl watch <file>` | Add a new log file to monitor |
+### What the installer changes
 
-### Telegram Bot Commands
+| What | Where |
+|------|-------|
+| Code | `/opt/sentinel-agent` |
+| Config | `/etc/sentinel-agent/config.json` |
+| Data and logs | `/var/lib/sentinel-agent`, `/var/log/sentinel-agent` |
+| Service | `sentinel-agent.service` (systemd) |
+| Group | `sentinel`; your user is added to it |
+| Sudo rule | `/etc/sudoers.d/sentinel-ban` lets the `sentinel` group run `iptables` without a password, which active defense needs |
 
-- `/status` - View server health (CPU, RAM, Uptime)
-- `/stats` - View AI usage and costs
-- `/banned` - List currently blocked IPs
-- **Interactive Alerts**: Tap "🚫 Ban" or "🔓 Unban" directly on alert messages.
+## Commands
 
-### Prerequisites
+| Command | What it does |
+|---------|--------------|
+| `sentinelctl setup` | Interactive setup: AI provider, API key, Telegram, files to watch |
+| `sentinelctl start` / `stop` | Start or stop the agent |
+| `sentinelctl ban <ip>` | Ban an IP by hand |
+| `sentinelctl watch <file>` | Watch another log file |
 
-*   Node.js 18+
-*   npm or pnpm
-*   **PostgreSQL Database** (We recommend [Neon](https://neon.tech/))
+## AI providers
 
-### Environment Variables
+AI is optional. If you choose **Offline**, the agent runs on the local rule engine only.
 
-Create a `.env` file or calculate the Vercel Environment Variables:
+| Provider | Config keys | Default model |
+|----------|-------------|---------------|
+| Google Gemini | `GEMINI_API_KEY`, `GEMINI_MODEL` | `gemini-3-flash-preview` |
+| Anthropic Claude | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | `claude-opus-5-5` |
+| OpenAI | `OPENAI_API_KEY`, `OPENAI_MODEL` | `gpt-4o` |
+| Zhipu GLM | `ZHIPU_API_KEY`, `ZHIPU_MODEL` | `glm-4-plus` |
 
-```env
-DATABASE_URL="postgres://user:password@ep-random-123.region.aws.neon.tech/neondb?sslmode=require"
-NEXTAUTH_URL="https://your-app.vercel.app"
-NEXTAUTH_SECRET="your-generated-secret"
-GOOGLE_CLIENT_ID="your-google-client-id"
-GOOGLE_CLIENT_SECRET="your-google-client-secret"
+Set `AI_PROVIDER` to `gemini`, `anthropic`, `openai`, `zhipu` or `none`.
+
+With Claude, log classification runs at low effort and forensic enrichment at medium effort. On models that support it, a request Claude declines is retried on a fallback model, which matters because real attack payloads can look alarming. If any provider errors or hits a rate limit, the agent pauses AI for five minutes and keeps protecting the server with the rule engine.
+
+## How it works
+
+```
+log line ──► watcher ──► OWASP rule engine ──► threat score per IP ──► ban / temp block
+                              │                        ▲
+                              └──► AI (optional) ──────┘
+                                       │
+                                       └──► Telegram alert (Ban / Unban)
 ```
 
-> **Note for Neon Users:** Use the **Pooled Connection String** provided by the Neon dashboard for optimal performance in Serverless environments.
+The repository is an npm workspaces monorepo:
 
-### Deployment
+| Package | What's in it |
+|---------|--------------|
+| `apps/agent` | The agent: watcher, rule engine, threat scoring, rate limiter, firewall, AI, Telegram |
+| `packages/core` | Shared config, paths, types and the SQLite store |
+| `packages/cli` | `sentinelctl` |
+| `legacy_python_agent` | The first Python prototype. The TypeScript agent replaced it, and it's kept for reference. |
 
-1.  Connect your repository to Vercel.
-2.  Set the Environment Variables in Vercel.
-3.  Deploy. The build process will automatically:
-    -   Push the database schema (`prisma db push`)
-    -   Seed the initial admin user (`admin@sentinel.ai` / `password123`)
+## Development
 
-## 🏗️ Architecture
+```bash
+npm install
+npm run build      # core, cli, agent
+npm test           # rule engine and AI reply parsing tests
+```
 
-SentinelAI consists of three main components:
+The tests use Node's built-in test runner through `tsx`, and need no API keys.
 
-1.  **Core Agent**: A Node.js background service that tails logs and manages the defense system.
-2.  **AI Engine**: Integated with Google Gemini 3.0 Flash Preview for intelligent threat analysis.
-3.  **CLI (sentinelctl)**: A powerful command-line interface for management.
+## Status and roadmap
 
-## 🔒 Security Note and System Paths
+This is a working beta. It runs on the maintainer's own production server, but there's no `.deb`/`.rpm` package yet. See [ROADMAP.md](ROADMAP.md) for what's done and what's next.
 
-- **Installation**: Installs to `/opt/sentinel-agent`.
-- **Config**: `/etc/sentinel-agent/config.json`
-- **Logs**: `/var/log/sentinel-agent/`
-- **Permissions**: Defines a `sentinel` group and adds your user to it.
-- **Sudo**: Configures `/etc/sudoers.d/sentinel-ban` to allow the `sentinel` group to run `iptables` without a password (required for active defense).
+## Security
 
-## 🤝 Contributing
+Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+## Contributing
 
----
+Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-<div align="center">
-Built with ❤️ for the Security Community
-</div>
+## License
+
+[MIT](LICENSE)
